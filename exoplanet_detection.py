@@ -1,7 +1,25 @@
+import argparse
+import os
+
 import numpy as np
 import lightkurve as lk
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
+
+parser = argparse.ArgumentParser(description='Detect Kepler-22b in NASA Kepler data')
+parser.add_argument('--no-show', action='store_true', help='save the plots without opening them in a browser')
+args = parser.parse_args()
+
+OUTPUT_DIR = 'output'
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+
+def publish(fig, name):
+    """Save a figure as interactive HTML in output/, and open it unless --no-show."""
+    fig.write_html(os.path.join(OUTPUT_DIR, f'{name}.html'), include_plotlyjs='cdn')
+    if not args.no_show:
+        fig.show()
+
 
 print('=' * 60)
 print('EXOPLANET DETECTION — KEPLER-22b')
@@ -22,8 +40,9 @@ lc_stitched = lc_collection.stitch()
 # Flatten removes slow stellar variability, keeping only sharp transit dips
 lc_flat = lc_stitched.flatten(window_length=1001)
 
-# Remove outliers beyond 3 sigma
-lc_clean = lc_flat.remove_outliers(sigma=3)
+# Remove only upward outliers (cosmic rays, flares). Clipping low points too would delete the transits
+# themselves: Kepler-22b's ~490 ppm dip is several sigma below this star's scatter.
+lc_clean = lc_flat.remove_outliers(sigma_upper=3, sigma_lower=float('inf'))
 print(f'Total time span: {lc_clean.time.value[-1] - lc_clean.time.value[0]:.0f} days')
 print(f'Total data points: {len(lc_clean)}')
 
@@ -46,7 +65,7 @@ fig_lc.update_layout(
     template='plotly_white',
     height=400
 )
-fig_lc.show()
+publish(fig_lc, '1_light_curve')
 
 # -------------------------------------------------------
 # STEP 3: BLS Period Search
@@ -58,10 +77,13 @@ print('Searching periods 200-350 days at 0.01 day resolution...')
 # This is the standard algorithm used by professional astronomers
 pg = lc_clean.to_periodogram(
     method='bls',
-    period=np.arange(200, 350, 0.01)
+    period=np.arange(200, 350, 0.01),
+    # Kepler-22b's transit lasts about 7.4 hours, so try box widths around that
+    duration=[0.2, 0.25, 0.3, 0.35, 0.4],
 )
 
 best_period = pg.period_at_max_power
+transit_time = pg.transit_time_at_max_power
 known_period = 289.86
 error = abs(best_period.value - known_period)
 error_pct = (error / known_period) * 100
@@ -98,7 +120,7 @@ fig_pg.update_layout(
     template='plotly_white',
     height=400
 )
-fig_pg.show()
+publish(fig_pg, '2_periodogram')
 
 # -------------------------------------------------------
 # STEP 4: Phase-folded Transit
@@ -106,7 +128,8 @@ fig_pg.show()
 print('\n[4/5] Folding light curve at detected period...')
 
 # Folding at the detected period stacks all transits on top of each other to reveal the transit shape
-lc_folded = lc_clean.fold(period=best_period)
+# epoch_time centres a transit at phase 0; without it the dip lands at an arbitrary phase, off the plotted window
+lc_folded = lc_clean.fold(period=best_period, epoch_time=transit_time)
 # ~5 h bins: the transit lasts ~7 h, so this averages down noise without erasing the dip
 lc_binned = lc_folded.bin(time_bin_size=0.2)
 
@@ -134,14 +157,16 @@ fig_fold.update_layout(
     height=450,
     xaxis=dict(range=[-1, 1])
 )
-fig_fold.show()
+publish(fig_fold, '3_folded_transit')
 
 # -------------------------------------------------------
 # STEP 5: Planet Properties
 # -------------------------------------------------------
 print('\n[5/5] Estimating planet properties...')
 
-transit_depth = 1 - lc_binned.flux.value.min()
+# BLS fits the depth of the box using every in-transit point, which is steadier than the lowest single bin
+depth = pg.depth_at_max_power
+transit_depth = float(getattr(depth, 'value', depth))
 
 # Transit depth = (Rp/Rs)^2
 # Kepler-22 has radius 0.979 solar radii
@@ -254,6 +279,6 @@ fig.update_layout(
     barmode='group'
 )
 fig.update_xaxes(range=[-1, 1], row=2, col=1)
-fig.show()
+publish(fig, '4_summary')
 
-print('\nDone. All plots generated.')
+print(f'\nDone. Interactive plots saved to {OUTPUT_DIR}/')
