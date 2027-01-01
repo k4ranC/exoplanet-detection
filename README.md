@@ -24,3 +24,7 @@ The first run downloads the data from MAST, which takes a minute or two. Plots o
 ## Stack
 
 Python, NumPy, Lightkurve, Plotly.
+
+## Copyright
+
+© 2026 Karan Chugani. All rights reserved. This covers the code, not NASA's Kepler data. Third-party libraries keep their own licences.
